@@ -3722,6 +3722,27 @@
 .pyblocks-topbar button { min-height: 36px; padding: 6px 10px; border: 1px solid #b9d3f8; border-radius: 10px; color: #0757d9; background: #ffffff; font: inherit; font-weight: 800; cursor: pointer; }
 .pyblocks-topbar .pyblocks-back { justify-self: start; color: #ffffff; background: #092d70; border-color: #092d70; white-space: nowrap; }
 .pyblocks-topbar .pyblocks-task-button { display: grid; width: 40px; flex: 0 0 40px; place-items: center; padding: 0; border-radius: 50%; color: #ffffff; background: #0968ed; font-size: 21px; animation: pyblocks-task-nudge 700ms ease-in-out 3; }
+.app-back-button {
+  display: grid;
+  width: 46px;
+  height: 46px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #d6e6fd;
+  border-radius: 50%;
+  color: #0766e9;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 12px 22px -18px rgba(7, 57, 130, 0.7);
+  font-size: 22px;
+  line-height: 1;
+}
+.app-back-button:hover {
+  border-color: #a8c8fa;
+  background: #ffffff;
+  box-shadow: 0 12px 22px -16px rgba(7, 57, 130, 0.7);
+  transform: translateY(-2px);
+}
+.pyblocks-topbar .app-back-button { display: grid; width: 46px; height: 46px; justify-self: start; place-items: center; padding: 0; border-radius: 50%; color: #0766e9; background: rgba(255, 255, 255, 0.95); border-color: #d6e6fd; font-size: 22px; white-space: normal; }
 @keyframes pyblocks-task-nudge {
   50% { transform: scale(1.12); box-shadow: 0 0 0 7px rgba(9, 104, 237, 0.18); }
 }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import * as Blockly from 'blockly'
 import { pythonGenerator } from 'blockly/python'
-import { registerPythonBlocks } from '../pythonBlocks.js'
+import { registerPythonBlocks, isPiece } from '../pythonBlocks.js'
 
 const RECTANGULAR_RENDERER = 'pyblocks_rectangular'
 const CONTAINER_THEME = 'pyblocks_container'
@@ -40,12 +40,18 @@ class RectangularConstants extends Blockly.zelos.ConstantProvider {
   init() {
     super.init()
     this.CORNER_RADIUS = 0
+    this.EMPTY_STATEMENT_INPUT_HEIGHT = 48
     this.ROUNDED = this.makeSquared()
     this.HEXAGONAL = this.makeSquared()
   }
 }
 
 class RectangularDrawer extends Blockly.zelos.Drawer {
+  drawStatementInput_(row) {
+    this.outlinePath_ += `H ${row.xPos + row.width} V ${row.yPos + row.height}`
+    this.positionStatementInputConnection_(row)
+  }
+
   drawOutline_() {
     super.drawOutline_()
     const connectionOutline = this.outlinePath_
@@ -59,9 +65,24 @@ class RectangularDrawer extends Blockly.zelos.Drawer {
     this.outlinePath_ = `${connectionOutline} M ${innerLeft} ${innerTop} H ${innerRight} V ${innerBottom} H ${innerLeft} Z`
   }
 
+  // Dentro de um contêiner aberto, o conector fica no meio da altura, para as peças ficarem lado a lado.
+  positionStatementInputConnection_(row) {
+    const last = row.getLastInput?.()
+    const connection = last?.connectionModel ?? last?.input?.connection
+    if (connection) connection.setOffsetInBlock(row.statementEdge, row.yPos + row.height / 2)
+  }
+
   draw() {
     super.draw()
-    this.block_.pathObject.setDecor?.(this.buildDecor())
+    const block = this.block_
+    block.pathObject.setDecor?.(this.buildDecor())
+    if (isPiece(block)) {
+      // Peças se conectam pela esquerda (previous) e pela direita (next), no meio da altura.
+      const { startX, startY, width, height } = this.info_
+      const midY = (startY + height) / 2
+      block.previousConnection?.setOffsetInBlock(startX, midY)
+      block.nextConnection?.setOffsetInBlock(width, midY)
+    }
   }
 
   buildDecor() {
@@ -103,6 +124,29 @@ class RectangularDrawer extends Blockly.zelos.Drawer {
 const ALIGN_CENTRE = Blockly.inputs?.Align?.CENTRE ?? 0
 
 class RectangularRenderInfo extends Blockly.zelos.RenderInfo {
+  // Esconde os conectores verticais do renderer para não desenhar encaixes em cima/embaixo.
+  withoutVerticalLinks(run) {
+    const block = this.block_
+    if (!isPiece(block)) return run()
+    const { previousConnection, nextConnection } = block
+    block.previousConnection = null
+    block.nextConnection = null
+    try {
+      return run()
+    } finally {
+      block.previousConnection = previousConnection
+      block.nextConnection = nextConnection
+    }
+  }
+
+  populateTopRow_() {
+    this.withoutVerticalLinks(() => super.populateTopRow_())
+  }
+
+  populateBottomRow_() {
+    this.withoutVerticalLinks(() => super.populateBottomRow_())
+  }
+
   alignRowElements_() {
     for (const row of this.rows) {
       if (Blockly.blockRendering.Types.isInputRow(row) && !row.hasStatement) {
@@ -240,6 +284,15 @@ const BLOCK_TITLES = {
   controls_for: 'Contar com',
   py_num: 'Número',
   py_text: 'Texto',
+  py_op_math: 'Operador',
+  py_op_compare: 'Comparação',
+  py_op_logic: 'Lógica',
+  py_paren: 'Parêntese',
+  py_return: 'Retornar',
+  py_call: 'Chamar função',
+  py_function: 'Função',
+  py_if: 'Condição',
+  py_while: 'Enquanto',
 }
 const FIELD_LABELS = { NAME: 'Nome', VALUE: 'Valor', TEXT: 'Texto', PROMPT: 'Pergunta', NUM: 'Número' }
 const INPUT_LABELS = { A: 'Valor A', B: 'Valor B', FROM: 'De', TO: 'Até', BY: 'Passo', TEXT: 'Texto' }
@@ -277,28 +330,25 @@ if (InputField && !InputField.prototype.__pbPatched) {
   InputField.prototype.__pbPatched = true
 }
 
-const num = (n) => ({ block: { type: 'py_num', fields: { NUM: n } } })
-const txt = (t) => ({ block: { type: 'py_text', fields: { TEXT: t } } })
+// Monta uma fileira de peças lado a lado: stack(['py_assign'], ['py_variable', { NAME: 'idade' }], ...)
+const stack = (...pieces) => pieces.reduceRight((next, [type, fields]) => ({
+  type,
+  ...(fields ? { fields } : {}),
+  ...(next ? { next: { block: next } } : {}),
+}), null)
+const row = (...pieces) => ({ kind: 'block', ...stack(...pieces) })
 const op = (type, symbol) => ({ kind: 'block', type, fields: { OP: symbol } })
-const expressionToken = (type, fields, right) => ({
-  block: {
-    type,
-    ...(fields ? { fields } : {}),
-    ...(right ? { inputs: { RIGHT: right } } : {}),
-  },
-})
+const sampleCondition = () => ({ block: stack(['py_variable', { NAME: 'idade' }], ['py_op_compare', { OP: '>=' }], ['py_num', { NUM: 18 }]) })
 
 const toolbox = { kind: 'categoryToolbox', contents: [
   { kind: 'category', name: 'Básico', colour: '#64748b', contents: [{ kind: 'block', type: 'py_comment' }] },
   { kind: 'category', name: 'Entrada/Saída', colour: '#0ea5e9', contents: [
-    { kind: 'block', type: 'text_print', inputs: { TEXT: txt('Olá, mundo!') } },
+    row(['text_print'], ['py_text', { TEXT: 'Olá, mundo!' }]),
     { kind: 'block', type: 'py_text' },
     { kind: 'block', type: 'py_input' },
   ] },
   { kind: 'category', name: 'Variáveis', colour: '#8b5cf6', contents: [
-    { kind: 'block', type: 'py_assign', inputs: {
-      EXPRESSION: expressionToken('py_variable', { NAME: 'idade' }, expressionToken('py_op_assign', { OP: '=' }, num(20))),
-    } },
+    row(['py_assign'], ['py_variable', { NAME: 'idade' }], ['py_op_assign', { OP: '=' }], ['py_num', { NUM: 20 }]),
     { kind: 'block', type: 'py_variable' },
     op('py_op_assign', '='),
   ] },
@@ -311,8 +361,8 @@ const toolbox = { kind: 'categoryToolbox', contents: [
     op('py_op_math', '//'),
     op('py_op_math', '%'),
     op('py_op_math', '**'),
-    { kind: 'block', type: 'py_paren', fields: { OP: '(' } },
-    { kind: 'block', type: 'py_paren', fields: { OP: ')' } },
+    op('py_paren', '('),
+    op('py_paren', ')'),
   ] },
   { kind: 'category', name: 'Listas', colour: '#10b981', contents: [
     { kind: 'block', type: 'lists_create_with' },
@@ -330,12 +380,18 @@ const toolbox = { kind: 'categoryToolbox', contents: [
     op('py_op_logic', 'or'),
     op('py_op_logic', 'not'),
   ] },
-  { kind: 'category', name: 'Condições', colour: '#ec4899', contents: [{ kind: 'block', type: 'controls_if' }] },
-  { kind: 'category', name: 'Repetição', colour: '#14b8a6', contents: [
-    { kind: 'block', type: 'controls_whileUntil' },
-    { kind: 'block', type: 'controls_for', inputs: { FROM: num(1), TO: num(10), BY: num(1) } },
+  { kind: 'category', name: 'Condições', colour: '#ec4899', contents: [
+    { kind: 'block', type: 'py_if', inputs: { COND: sampleCondition() } },
   ] },
-  { kind: 'category', name: 'Funções', colour: '#6366f1', custom: 'PROCEDURE' },
+  { kind: 'category', name: 'Repetição', colour: '#14b8a6', contents: [
+    { kind: 'block', type: 'py_while', inputs: { COND: sampleCondition() } },
+    { kind: 'block', type: 'controls_for' },
+  ] },
+  { kind: 'category', name: 'Funções', colour: '#6366f1', contents: [
+    { kind: 'block', type: 'py_function' },
+    { kind: 'block', type: 'py_return' },
+    { kind: 'block', type: 'py_call' },
+  ] },
 ] }
 
 const TOOLBOX_CATEGORY_MODULES = {
@@ -592,7 +648,7 @@ function Montar({ onBack, module }) {
     <section className={module ? 'pyblocks-page pyblocks-module-page' : 'pyblocks-page'}>
       <style>{CONTAINER_CSS}</style>
       <header className="pyblocks-topbar">
-        <button type="button" className="pyblocks-back" onClick={onBack}>← Voltar</button>
+        <button type="button" className="back-button app-back-button pyblocks-back" onClick={onBack} aria-label="Voltar">←</button>
         <div className="pyblocks-topbar-title">
           <h1>{module?.title ?? 'Montagem'}</h1>
           {module && <button type="button" className="pyblocks-task-button" onClick={() => setShowModuleTask(true)} aria-label={`Ver tarefa do módulo ${module.number}`} title="Ver tarefa">?</button>}

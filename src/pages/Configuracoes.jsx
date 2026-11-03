@@ -6,8 +6,8 @@ function Configuracoes({ onBack }) {
 
   return (
     <section className={`content-page settings-page ${modoEscuro ? 'settings-page-dark' : ''}`}>
-      <button type="button" className="back-button" onClick={onBack}>
-        Voltar
+      <button type="button" className="back-button app-back-button" onClick={onBack} aria-label="Voltar para a página inicial">
+        ←
       </button>
 
       <div className="settings-heading">
