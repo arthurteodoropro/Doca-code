@@ -8,6 +8,10 @@ const CONTAINER_THEME = 'pyblocks_container'
 
 const RIB_SPACING = 12
 const HARDWARE = { fill: '#cbd5e1', stroke: '#64748b' }
+const SCOPE_GUTTER = 14
+const FLOOR_CLEARANCE = 12
+const scopedLayouts = new WeakMap()
+const floorPieceHeights = new WeakMap()
 
 class ContainerPathObject extends Blockly.zelos.PathObject {
   constructor(root, style, constants) {
@@ -19,6 +23,7 @@ class ContainerPathObject extends Blockly.zelos.PathObject {
       ribShadow: layer({ fill: 'none', stroke: 'rgba(0,0,0,0.26)', 'stroke-width': 3 }),
       ribLight: layer({ fill: 'none', stroke: 'rgba(255,255,255,0.20)', 'stroke-width': 1 }),
       compartments: layer({ fill: 'rgba(0,0,0,0.28)', stroke: 'rgba(255,255,255,0.32)' }),
+      floorGuides: layer({ fill: 'none', stroke: 'rgba(255,255,255,0.62)', 'stroke-dasharray': '4 5' }),
       topLight: layer({ fill: 'none', stroke: 'rgba(255,255,255,0.45)', 'stroke-width': 2 }),
       bottomShade: layer({ fill: 'none', stroke: 'rgba(0,0,0,0.35)', 'stroke-width': 2 }),
       hardware: layer({ fill: HARDWARE.fill, stroke: HARDWARE.stroke, 'stroke-width': 0.8, 'stroke-linejoin': 'round' }),
@@ -97,6 +102,8 @@ class RectangularDrawer extends Blockly.zelos.Drawer {
     let ribShadow = ''
     let ribLight = ''
     let compartments = ''
+    let floorGuides = ''
+    const scoped = scopedLayouts.has(this.block_)
     for (const row of this.info_.rows) {
       if (!row.hasStatement) continue
       const left = row.statementEdge
@@ -104,6 +111,10 @@ class RectangularDrawer extends Blockly.zelos.Drawer {
       const top = row.yPos + 3
       const bottom = row.yPos + row.height - 3
       compartments += `M ${left} ${top} H ${right} V ${bottom} H ${left} Z `
+      if (scoped && !row.getLastInput()?.connectionModel.targetBlock()) {
+        const middle = (top + bottom) / 2
+        floorGuides += `M ${left} ${middle - 9} V ${middle + 9} M ${left} ${middle} H ${right - 10} `
+      }
     }
     for (let x = startX + 18; x < ribLimit; x += RIB_SPACING) {
       ribShadow += `M ${x} ${startY + 8} V ${height - 8} `
@@ -125,6 +136,7 @@ class RectangularDrawer extends Blockly.zelos.Drawer {
       ribShadow,
       ribLight,
       compartments,
+      floorGuides,
       topLight: `M ${startX + 1} ${startY + 1} H ${width - 1}`,
       bottomShade: `M ${startX + 1} ${height - 1} H ${width - 1}`,
       hardware,
@@ -159,6 +171,28 @@ class RectangularRenderInfo extends Blockly.zelos.RenderInfo {
   }
 
   alignRowElements_() {
+    const layout = scopedLayouts.get(this.block_)
+    if (layout) {
+      this.width = Math.max(this.width, layout.width)
+      const floors = this.rows.filter((row) => row.hasStatement)
+      const trimHeight = this.rows.reduce((sum, row) => sum + (row.hasStatement ? 0 : row.height), 0)
+      if (floors.length) {
+        layout.floorHeight = (layout.height - trimHeight) / floors.length
+        for (const row of floors) {
+          row.height = Math.max(row.height, layout.floorHeight)
+        }
+      }
+    }
+
+    const pieceHeight = floorPieceHeights.get(this.block_)
+    if (pieceHeight) {
+      const rows = this.rows.filter((row) => Blockly.blockRendering.Types.isInputRow(row))
+      if (rows.length) {
+        const height = this.rows.reduce((sum, row) => sum + row.height, 0)
+        const extra = Math.max(0, pieceHeight - height) / rows.length
+        for (const row of rows) row.height += extra
+      }
+    }
     for (const row of this.rows) {
       if (Blockly.blockRendering.Types.isInputRow(row) && !row.hasStatement) {
         row.align = ALIGN_CENTRE
@@ -363,6 +397,76 @@ function showContainerScope(workspace, container, drafts) {
   }
 }
 
+function fitContainerToWorkspace(workspace, container, editor) {
+  let active = true
+  let scale
+  let fittedPieces = new Set()
+  const fitPieces = () => {
+    const layout = scopedLayouts.get(container)
+    if (!layout?.floorHeight) return []
+
+    const height = Math.max(0, layout.floorHeight - FLOOR_CLEARANCE)
+    const pieces = new Set()
+    const renders = []
+    for (const input of container.inputList) {
+      for (let piece = input.connection?.targetBlock(); piece; piece = piece.getNextBlock()) {
+        if (!isPiece(piece) || piece.isInsertionMarker()) continue
+        pieces.add(piece)
+        if (floorPieceHeights.get(piece) !== height) {
+          floorPieceHeights.set(piece, height)
+          renders.push(piece.queueRender())
+        }
+      }
+    }
+    for (const piece of fittedPieces) {
+      if (pieces.has(piece)) continue
+      floorPieceHeights.delete(piece)
+      if (workspace.getBlockById(piece.id)) renders.push(piece.queueRender())
+    }
+    fittedPieces = pieces
+    return renders
+  }
+
+  const fit = () => {
+    Blockly.svgResize(workspace)
+    const view = workspace.getMetricsManager().getViewMetrics(true)
+    const gutter = SCOPE_GUTTER / workspace.scale
+    const width = view.width - 2 * gutter
+    const height = view.height - 2 * gutter
+    const current = scopedLayouts.get(container)
+    if (current?.width === width && current.height === height && scale === workspace.scale) return
+    scale = workspace.scale
+    const layout = { width, height }
+    scopedLayouts.set(container, layout)
+    container.queueRender().then(async () => {
+      if (!active || scopedLayouts.get(container) !== layout) return
+      await Promise.all(fitPieces())
+      if (!active || scopedLayouts.get(container) !== layout) return
+      const position = container.getRelativeToSurfaceXY()
+      workspace.scroll(SCOPE_GUTTER - position.x * scale, SCOPE_GUTTER - position.y * scale)
+    })
+  }
+  const resizeOnChange = (event) => {
+    if (event.type === Blockly.Events.VIEWPORT_CHANGE && scale !== workspace.scale) fit()
+    if (event.type === Blockly.Events.BLOCK_MOVE || event.type === Blockly.Events.BLOCK_DELETE) fitPieces()
+  }
+  const observer = new ResizeObserver(fit)
+  observer.observe(editor)
+  workspace.addChangeListener(resizeOnChange)
+  fit()
+  return () => {
+    active = false
+    observer.disconnect()
+    workspace.removeChangeListener(resizeOnChange)
+    for (const piece of fittedPieces) {
+      floorPieceHeights.delete(piece)
+      if (workspace.getBlockById(piece.id)) piece.queueRender()
+    }
+    scopedLayouts.delete(container)
+    if (workspace.getBlockById(container.id)) container.queueRender()
+  }
+}
+
 const BLOCK_TITLES = {
   py_comment: 'Comentário',
   py_input: 'Entrada',
@@ -475,14 +579,14 @@ const toolbox = { kind: 'categoryToolbox', contents: [
     op('py_op_logic', 'not'),
   ] },
   { kind: 'category', name: 'Condições', colour: '#ec4899', contents: [
-    { kind: 'block', type: 'py_if', inputs: { COND: sampleCondition() } },
+    { kind: 'block', type: 'py_if', collapsed: true, inputs: { COND: sampleCondition() } },
   ] },
   { kind: 'category', name: 'Repetição', colour: '#14b8a6', contents: [
-    { kind: 'block', type: 'py_while', inputs: { COND: sampleCondition() } },
-    { kind: 'block', type: 'controls_for' },
+    { kind: 'block', type: 'py_while', collapsed: true, inputs: { COND: sampleCondition() } },
+    { kind: 'block', type: 'controls_for', collapsed: true },
   ] },
   { kind: 'category', name: 'Funções', colour: '#6366f1', contents: [
-    { kind: 'block', type: 'py_function' },
+    { kind: 'block', type: 'py_function', collapsed: true },
     { kind: 'block', type: 'py_return' },
     { kind: 'block', type: 'py_call' },
     { kind: 'block', type: 'py_call_statement' },
@@ -627,10 +731,10 @@ function Montar({ onBack, module }) {
       return
     }
     const restoreScope = showContainerScope(workspace, container, activeContainer.drafts)
+    const restoreSize = fitContainerToWorkspace(workspace, container, editorRef.current)
     containerCloseRef.current?.focus()
-    const frame = requestAnimationFrame(() => workspace.centerOnBlock(activeContainer.id, true))
     return () => {
-      cancelAnimationFrame(frame)
+      restoreSize()
       restoreScope()
     }
   }, [activeContainer])
@@ -651,7 +755,15 @@ function Montar({ onBack, module }) {
 
   useEffect(() => {
     registerPythonBlocks()
-    const workspace = Blockly.inject(editorRef.current, { toolbox: getToolboxForModule(moduleNumber), renderer: RECTANGULAR_RENDERER, theme: containerTheme, trashcan: true, grid: { spacing: 20, length: 3, colour: '#d7e4f6', snap: true }, zoom: { controls: true, wheel: true, startScale: 0.9, maxScale: 1.35, minScale: 0.55 } })
+    const workspace = Blockly.inject(editorRef.current, {
+      toolbox: getToolboxForModule(moduleNumber),
+      renderer: RECTANGULAR_RENDERER,
+      theme: containerTheme,
+      media: `${import.meta.env.BASE_URL}blockly-media/`,
+      trashcan: true,
+      grid: { spacing: 20, length: 3, colour: '#d7e4f6', snap: true },
+      zoom: { controls: true, wheel: true, startScale: 0.9, maxScale: 1.35, minScale: 0.55 },
+    })
     workspaceRef.current = workspace
 
     const openEditor = (block, clickedField) => {
