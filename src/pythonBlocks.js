@@ -62,6 +62,14 @@ function defineToken(type, colour, buildFields, ownCode) {
   definePiece(type, colour, (block) => buildFields(block.appendDummyInput(), block), ownCode)
 }
 
+function defineCall(type, label, prefix = '') {
+  defineToken(type, '#6366f1',
+    (input) => input.appendField(label)
+      .appendField(new Blockly.FieldTextInput('minha_funcao'), 'NAME')
+      .appendField('(').appendField(new Blockly.FieldTextInput(''), 'ARGS').appendField(')'),
+    (block) => `${prefix}${sanitizeName(block.getFieldValue('NAME'), 'minha_funcao')}(${block.getFieldValue('ARGS')})`)
+}
+
 function defineOperator(type, colour, options) {
   defineToken(type, colour,
     (input) => input.appendField(new Blockly.FieldDropdown(options), 'OP'),
@@ -111,6 +119,7 @@ export function registerPythonBlocks() {
   defineToken('py_assign', '#8b5cf6', (input) => input.appendField('definir'), () => NL)
   defineToken('text_print', '#0ea5e9', (input) => input.appendField('imprimir'), () => `${NL}print(`)
   defineToken('py_return', '#6366f1', (input) => input.appendField('retornar'), () => `${NL}return`)
+  defineCall('py_call_statement', 'executar função', NL)
 
   // ---- Peças de valor ----
   defineToken('py_num', '#f59e0b',
@@ -132,9 +141,7 @@ export function registerPythonBlocks() {
     },
     (block) => `input(${JSON.stringify(block.getFieldValue('PROMPT'))})`)
 
-  defineToken('py_call', '#6366f1',
-    (input) => input.appendField('chamar').appendField(new Blockly.FieldTextInput('minha_funcao'), 'NAME').appendField('(').appendField(new Blockly.FieldTextInput(''), 'ARGS').appendField(')'),
-    (block) => `${sanitizeName(block.getFieldValue('NAME'), 'minha_funcao')}(${block.getFieldValue('ARGS')})`)
+  defineCall('py_call', 'chamar')
 
   defineOperator('py_op_assign', '#8b5cf6', [['=', '=']])
   defineOperator('py_op_math', '#f59e0b', [['+', '+'], ['−', '-'], ['×', '*'], ['÷', '/'], ['// (divisão inteira)', '//'], ['% (resto)', '%'], ['** (potência)', '**']])

@@ -18,6 +18,7 @@ class ContainerPathObject extends Blockly.zelos.PathObject {
     this.decor = {
       ribShadow: layer({ fill: 'none', stroke: 'rgba(0,0,0,0.26)', 'stroke-width': 3 }),
       ribLight: layer({ fill: 'none', stroke: 'rgba(255,255,255,0.20)', 'stroke-width': 1 }),
+      compartments: layer({ fill: 'rgba(0,0,0,0.28)', stroke: 'rgba(255,255,255,0.32)' }),
       topLight: layer({ fill: 'none', stroke: 'rgba(255,255,255,0.45)', 'stroke-width': 2 }),
       bottomShade: layer({ fill: 'none', stroke: 'rgba(0,0,0,0.35)', 'stroke-width': 2 }),
       hardware: layer({ fill: HARDWARE.fill, stroke: HARDWARE.stroke, 'stroke-width': 0.8, 'stroke-linejoin': 'round' }),
@@ -95,6 +96,15 @@ class RectangularDrawer extends Blockly.zelos.Drawer {
 
     let ribShadow = ''
     let ribLight = ''
+    let compartments = ''
+    for (const row of this.info_.rows) {
+      if (!row.hasStatement) continue
+      const left = row.statementEdge
+      const right = row.xPos + row.width - 6
+      const top = row.yPos + 3
+      const bottom = row.yPos + row.height - 3
+      compartments += `M ${left} ${top} H ${right} V ${bottom} H ${left} Z `
+    }
     for (let x = startX + 18; x < ribLimit; x += RIB_SPACING) {
       ribShadow += `M ${x} ${startY + 8} V ${height - 8} `
       ribLight += `M ${x + 2} ${startY + 8} V ${height - 8} `
@@ -114,6 +124,7 @@ class RectangularDrawer extends Blockly.zelos.Drawer {
     return {
       ribShadow,
       ribLight,
+      compartments,
       topLight: `M ${startX + 1} ${startY + 1} H ${width - 1}`,
       bottomShade: `M ${startX + 1} ${height - 1} H ${width - 1}`,
       hardware,
@@ -266,9 +277,91 @@ const CONTAINER_CSS = `
   cursor: pointer;
 }
 .pb-popup-actions button[type='submit'] { background: #0ea5e9; border-color: #0369a1; color: #ffffff; }
+.pb-container-backdrop { z-index: 900; }
+.pb-workspace-frame { width: 100%; height: 100%; }
+.pb-container-popup {
+  z-index: 901;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(940px, calc(100vw - 32px));
+  height: min(640px, calc(100dvh - 40px));
+}
+.pb-container-popup .blockly-editor { background: #fafdff; }
+.pb-outside-scope > :not([data-id]) { visibility: hidden; pointer-events: none; }
+.pb-container-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pb-container-header h3 { margin: 0; font: inherit; }
+.pb-container-header .pb-popup-actions { margin: 0; }
 `
 
 const InputField = typeof Blockly.FieldTextInput === 'function' ? Blockly.FieldTextInput : null
+const isContainer = (block) => isPiece(block) && block.getInput('DO') !== null
+
+function showContainerScope(workspace, container, drafts) {
+  const known = new Set(workspace.getAllBlocks(false).map((block) => block.id))
+  let visible = new Set()
+  const refresh = () => {
+    const blocks = workspace.getAllBlocks(false)
+    visible = new Set([container])
+    const includeTree = (root) => {
+      for (const block of root.getDescendants(false)) {
+        visible.add(block)
+        drafts.add(block.id)
+      }
+    }
+
+    for (const input of container.inputList) {
+      const child = input.connection?.targetBlock()
+      if (child) includeTree(child)
+    }
+    for (const block of blocks) {
+      if (!known.has(block.id) && !block.isInsertionMarker()) drafts.add(block.id)
+      known.add(block.id)
+      if (!block.getParent() && drafts.has(block.id)) includeTree(block)
+    }
+    for (const block of blocks) {
+      // O Blockly mantém o SVG do filho dentro do grupo do bloco pai.
+      block.getSvgRoot().classList.toggle('pb-outside-scope', !visible.has(block))
+    }
+  }
+
+  const checker = workspace.connectionChecker
+  const dragChecks = checker.doDragChecks
+  const isInScope = (connection) => {
+    const block = connection.getSourceBlock()
+    if (block === container) {
+      return connection !== block.previousConnection && connection !== block.nextConnection
+    }
+    return visible.has(block) || !known.has(block.id)
+  }
+  checker.doDragChecks = function (a, b, distance) {
+    return isInScope(a) && isInScope(b) && dragChecks.call(this, a, b, distance)
+  }
+
+  const movable = container.isMovable()
+  const deletable = container.isDeletable()
+  container.setMovable(false)
+  container.setDeletable(false)
+  refresh()
+  const refreshOnChange = (event) => {
+    if (event.type === Blockly.Events.BLOCK_CREATE ||
+        event.type === Blockly.Events.BLOCK_MOVE ||
+        event.type === Blockly.Events.BLOCK_DELETE) refresh()
+  }
+  workspace.addChangeListener(refreshOnChange)
+  return () => {
+    workspace.removeChangeListener(refreshOnChange)
+    checker.doDragChecks = dragChecks
+    if (workspace.getBlockById(container.id)) {
+      container.setMovable(movable)
+      container.setDeletable(deletable)
+    }
+    for (const block of workspace.getAllBlocks(false)) {
+      block.getSvgRoot().classList.remove('pb-outside-scope')
+    }
+  }
+}
 
 const BLOCK_TITLES = {
   py_comment: 'Comentário',
@@ -290,6 +383,7 @@ const BLOCK_TITLES = {
   py_paren: 'Parêntese',
   py_return: 'Retornar',
   py_call: 'Chamar função',
+  py_call_statement: 'Executar função',
   py_function: 'Função',
   py_if: 'Condição',
   py_while: 'Enquanto',
@@ -391,6 +485,7 @@ const toolbox = { kind: 'categoryToolbox', contents: [
     { kind: 'block', type: 'py_function' },
     { kind: 'block', type: 'py_return' },
     { kind: 'block', type: 'py_call' },
+    { kind: 'block', type: 'py_call_statement' },
   ] },
 ] }
 
@@ -497,14 +592,48 @@ function Montar({ onBack, module }) {
   const moduleNumber = module?.number
   const editorRef = useRef(null)
   const workspaceRef = useRef(null)
+  const containerCloseRef = useRef(null)
+  const workspaceScrollRef = useRef(null)
   const moduleIntroButtonRef = useRef(null)
   const [code, setCode] = useState('# Arraste blocos para começar\n')
   const [consoleText, setConsoleText] = useState('')
   const [hasBlocks, setHasBlocks] = useState(false)
   const [popup, setPopup] = useState(null)
+  const [containerPath, setContainerPath] = useState([])
   const [running, setRunning] = useState(false)
   const [showModuleIntro, setShowModuleIntro] = useState(moduleNumber === 1)
   const [showModuleTask, setShowModuleTask] = useState(false)
+  const activeContainer = containerPath.at(-1)
+
+  const closeContainer = (all = false) => {
+    const closing = all ? containerPath : containerPath.slice(-1)
+    for (const { id } of closing.toReversed()) {
+      const block = workspaceRef.current?.getBlockById(id)
+      block?.setCollapsed(true)
+      block?.queueRender()
+    }
+    setContainerPath(all ? [] : containerPath.slice(0, -1))
+  }
+
+  useEffect(() => {
+    const workspace = workspaceRef.current
+    if (!workspace) return
+    Blockly.svgResize(workspace)
+    const container = activeContainer && workspace.getBlockById(activeContainer.id)
+    if (!container) {
+      const scroll = workspaceScrollRef.current
+      if (scroll) workspace.scroll(scroll.x, scroll.y)
+      workspaceScrollRef.current = null
+      return
+    }
+    const restoreScope = showContainerScope(workspace, container, activeContainer.drafts)
+    containerCloseRef.current?.focus()
+    const frame = requestAnimationFrame(() => workspace.centerOnBlock(activeContainer.id, true))
+    return () => {
+      cancelAnimationFrame(frame)
+      restoreScope()
+    }
+  }, [activeContainer])
 
   useEffect(() => {
     setShowModuleIntro(moduleNumber === 1)
@@ -556,12 +685,41 @@ function Montar({ onBack, module }) {
     workspace.addChangeListener(updateCode)
 
     workspace.addChangeListener((event) => {
+      if (event.type === Blockly.Events.BLOCK_DELETE) {
+        setContainerPath((path) => {
+          const deleted = path.findIndex(({ id }) => event.ids?.includes(id))
+          return deleted < 0 ? path : path.slice(0, deleted)
+        })
+      }
+      if (event.type === Blockly.Events.BLOCK_CREATE) {
+        Blockly.Events.disable()
+        try {
+          for (const id of event.ids ?? []) {
+            const block = workspace.getBlockById(id)
+            if (block && isContainer(block) && !block.isCollapsed()) {
+              block.setCollapsed(true)
+              block.queueRender()
+            }
+          }
+        } finally {
+          Blockly.Events.enable()
+        }
+        return
+      }
       if (event.type !== Blockly.Events.CLICK || event.targetType !== 'block' || !event.blockId) return
       const block = workspace.getBlockById(event.blockId)
       if (!block || block.isInFlyout) return
       setTimeout(() => {
         if (Date.now() - lastOpenAt < 250) return
         if (Blockly.DropDownDiv?.isVisible?.()) return
+        if (isContainer(block)) {
+          if (!block.isCollapsed()) return
+          workspaceScrollRef.current ??= { x: workspace.scrollX, y: workspace.scrollY }
+          block.setCollapsed(false)
+          block.queueRender()
+          setContainerPath((path) => [...path, { id: block.id, title: BLOCK_TITLES[block.type], drafts: new Set() }])
+          return
+        }
         openEditor(block, null)
       }, 0)
     })
@@ -572,6 +730,7 @@ function Montar({ onBack, module }) {
       window.removeEventListener('resize', resize)
       openFieldEditor = null
       workspace.dispose()
+      workspaceRef.current = null
     }
   }, [moduleNumber])
 
@@ -647,7 +806,7 @@ function Montar({ onBack, module }) {
   return (
     <section className={module ? 'pyblocks-page pyblocks-module-page' : 'pyblocks-page'}>
       <style>{CONTAINER_CSS}</style>
-      <header className="pyblocks-topbar">
+      <header className="pyblocks-topbar" inert={Boolean(activeContainer)}>
         <button type="button" className="back-button app-back-button pyblocks-back" onClick={onBack} aria-label="Voltar">←</button>
         <div className="pyblocks-topbar-title">
           <h1>{module?.title ?? 'Montagem'}</h1>
@@ -690,8 +849,33 @@ function Montar({ onBack, module }) {
           </section>
         </div>
       )}
-      <main className="pyblocks-main"><section className="pyblocks-workspace"><div ref={editorRef} className="blockly-editor" aria-label="Workspace de blocos" />{!hasBlocks && <div className="pyblocks-empty-state" aria-hidden="true"><span>▣</span><strong>Arraste os blocos para começar</strong><p>Monte seu programa usando as categorias à esquerda.</p></div>}</section><section className="pyblocks-code"><div className="pyblocks-panel-heading"><h2><span aria-hidden="true">⌘</span> Python</h2><nav className="pyblocks-actions pyblocks-actions-header" aria-label="Ações do editor"><button type="button" onClick={clearWorkspace}>↻ Limpar</button><button type="button" onClick={saveWorkspace}>💾 Salvar</button><button type="button" className="pyblocks-run" onClick={runProgram} disabled={running}>{running ? '⏳ Executando...' : '▶ Executar'}</button></nav></div><pre>{code.split('\n').map((line, index) => <code key={`${index}-${line}`}><span>{index + 1}</span>{line || ' '}</code>)}</pre></section></main>
-      <section className="pyblocks-console"><span className="pyblocks-status">Pronto</span><pre aria-label="Console">{consoleText}</pre><nav aria-label="Ações do editor"><div className="pyblocks-actions pyblocks-actions-footer" aria-label="Ações do editor"><button type="button" onClick={clearWorkspace}>↻ Limpar</button><button type="button" onClick={saveWorkspace}>💾 Salvar</button><button type="button" className="pyblocks-run" onClick={runProgram} disabled={running}>{running ? '⏳ Executando...' : '▶ Executar'}</button></div></nav></section>
+      <main className="pyblocks-main">
+        <section className="pyblocks-workspace">
+          {activeContainer && <div className="pb-backdrop pb-container-backdrop" onMouseDown={() => closeContainer(true)} />}
+          <div
+            className={activeContainer ? 'pb-workspace-frame pb-popup pb-container-popup' : 'pb-workspace-frame'}
+            role={activeContainer ? 'dialog' : undefined}
+            aria-modal={activeContainer ? true : undefined}
+            aria-labelledby={activeContainer ? 'pb-container-title' : undefined}
+            onKeyDown={(event) => {
+              if (activeContainer && !popup && event.key === 'Escape') closeContainer()
+            }}
+          >
+            {activeContainer ? (
+              <header className="pb-popup-title pb-container-header">
+                <h3 id="pb-container-title">▣ {activeContainer.title}</h3>
+                <div className="pb-popup-actions">
+                  {containerPath.length > 1 && <button type="button" onClick={() => closeContainer()}>Voltar</button>}
+                  <button ref={containerCloseRef} type="button" onClick={() => closeContainer(true)}>Fechar</button>
+                </div>
+              </header>
+            ) : null}
+            <div ref={editorRef} className="blockly-editor" aria-label="Workspace de blocos" />
+          </div>{!hasBlocks && <div className="pyblocks-empty-state" aria-hidden="true"><span>▣</span><strong>Arraste os blocos para começar</strong><p>Monte seu programa usando as categorias à esquerda.</p></div>}
+        </section>
+        <section className="pyblocks-code" inert={Boolean(activeContainer)}><div className="pyblocks-panel-heading"><h2><span aria-hidden="true">⌘</span> Python</h2><nav className="pyblocks-actions pyblocks-actions-header" aria-label="Ações do editor"><button type="button" onClick={clearWorkspace}>↻ Limpar</button><button type="button" onClick={saveWorkspace}>💾 Salvar</button><button type="button" className="pyblocks-run" onClick={runProgram} disabled={running}>{running ? '⏳ Executando...' : '▶ Executar'}</button></nav></div><pre>{code.split('\n').map((line, index) => <code key={`${index}-${line}`}><span>{index + 1}</span>{line || ' '}</code>)}</pre></section>
+      </main>
+      <section className="pyblocks-console" inert={Boolean(activeContainer)}><span className="pyblocks-status">Pronto</span><pre aria-label="Console">{consoleText}</pre><nav aria-label="Ações do editor"><div className="pyblocks-actions pyblocks-actions-footer" aria-label="Ações do editor"><button type="button" onClick={clearWorkspace}>↻ Limpar</button><button type="button" onClick={saveWorkspace}>💾 Salvar</button><button type="button" className="pyblocks-run" onClick={runProgram} disabled={running}>{running ? '⏳ Executando...' : '▶ Executar'}</button></div></nav></section>
       {popup && (
         <FieldPopup
           key={popup.openedAt}
